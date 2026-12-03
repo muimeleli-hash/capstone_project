@@ -1,43 +1,123 @@
-# Customer 360 Data Engineering Capstone
+# Customer 360 Data Engineering Pipeline
 
-An end-to-end customer activity pipeline built with Python, PostgreSQL, SQL, and Apache Airflow. It ingests a CSV extract, standardizes customer and activity data, and builds a dimensional warehouse for customer, product, transaction, and CRM analysis.
+An end-to-end data engineering project that turns customer activity extracts into a cleaned, analysis-ready PostgreSQL warehouse. The pipeline is built with Python, PostgreSQL, and Apache Airflow, with SQL analyses organized around customer, product, transaction, and CRM questions.
 
-[![SQL](https://img.shields.io/badge/SQL-PostgreSQL%20Dialect-38BDF8?logo=postgresql&logoColor=white)](https://www.postgresql.org/docs/)
-[![Python](https://img.shields.io/badge/Python-3.10%2B-F7C843?logo=python&logoColor=3776AB)](https://www.python.org/)
-[![PostgreSQL](https://img.shields.io/badge/PostgreSQL-15-4169E1?logo=postgresql&logoColor=white)](https://www.postgresql.org/)
-[![Apache Airflow](https://img.shields.io/badge/Apache%20Airflow-2.9.0-20A6A6?logo=apacheairflow&logoColor=white)](https://airflow.apache.org/)
+## Project at a glance
 
-**Project report:** [Customer 360 end-to-end data engineering documentation](docs/customer360-project-documentation.pdf)
+- **Ingestion:** Load a CSV activity extract into a raw PostgreSQL staging table.
+- **Transformation:** Standardize text, email addresses, phone numbers, dates, numeric fields, and resolution flags; remove exact duplicate rows.
+- **Warehouse:** Build customer, account, date, event, channel, and transaction-type dimensions and an activity fact table.
+- **Orchestration:** Run the pipeline as a sequence of Airflow tasks or execute it directly with Python.
+- **Analytics:** Explore the SQL analyses in [`business_analytics/`](business_analytics/).
 
-## Pipeline
+For the detailed project report, see [Customer 360 project documentation](docs/customer360-project-documentation.pdf).
 
-The pipeline uses a Bronze/Silver/Gold structure:
+## Architecture
 
-1. **Bronze:** Load the source CSV into `stg.stg_activity_extract` using PostgreSQL `COPY`.
-2. **Silver:** Normalize text, email addresses, South African phone numbers, dates, numeric values, and resolution flags; remove duplicate records; populate cleaned staging dimensions and facts.
-3. **Gold:** Load the `dwh` dimensions and `dwh.fct_activity` fact table.
-4. **Validation:** Report row counts for the warehouse tables.
+The pipeline uses Bronze, Silver, and Gold layers:
 
-The Airflow DAG runs the same stages as separate tasks and is scheduled daily at 08:00 (Airflow's configured timezone). The DAG is defined in [`dags/customer360_dag.py`](dags/customer360_dag.py).
+1. **Bronze (`stg.stg_activity_extract`)** — raw CSV rows are loaded as text.
+2. **Silver (`stg.stg_dim_*`, `stg.stg_fact_activity`)** — values are cleaned and typed, and the staging dimensions and fact are rebuilt from the current extract.
+3. **Gold (`dwh.dim_*`, `dwh.fct_activity`)** — dimension tables and the activity fact are loaded for analysis. The fact load includes records with a valid event date.
+4. **Validation** — the standalone ETL reports row counts for staging and warehouse tables.
+
+The warehouse is a star schema. Each fact row represents a cleaned, non-duplicate source activity with an event date. The fact links to six dimensions; account records also relate to customers through `client_number`.
+
+```mermaid
+erDiagram
+    DIM_CUSTOMER ||--o{ FCT_ACTIVITY : "customer_key"
+    DIM_ACCOUNT ||--o{ FCT_ACTIVITY : "account_key"
+    DIM_DATE ||--o{ FCT_ACTIVITY : "date_key"
+    DIM_EVENT ||--o{ FCT_ACTIVITY : "event_key"
+    DIM_CHANNEL ||--o{ FCT_ACTIVITY : "channel_key"
+    DIM_TRANSACTION_TYPE ||--o{ FCT_ACTIVITY : "transaction_type_key"
+    DIM_CUSTOMER ||--o{ DIM_ACCOUNT : "client_number"
+
+    DIM_CUSTOMER {
+        int customer_key PK
+        string client_number UK
+        string full_name
+        string email
+        string mobile_number
+        date date_of_birth
+        string province
+        string city
+        date signup_date
+    }
+    DIM_ACCOUNT {
+        int account_key PK
+        string account_number UK
+        string client_number FK
+        string product_type
+        string account_status
+        decimal credit_limit
+        decimal loan_amount
+        decimal account_balance
+    }
+    DIM_DATE {
+        int date_key PK
+        date full_date UK
+        int year
+        int month
+        int quarter
+    }
+    DIM_EVENT {
+        int event_key PK
+        string event_type
+        string interaction_type
+    }
+    DIM_CHANNEL {
+        int channel_key PK
+        string channel_name UK
+    }
+    DIM_TRANSACTION_TYPE {
+        int transaction_type_key PK
+        string transaction_type UK
+    }
+    FCT_ACTIVITY {
+        int activity_key PK
+        int customer_key FK
+        int account_key FK
+        int date_key FK
+        int event_key FK
+        int channel_key FK
+        int transaction_type_key FK
+        timestamp event_date
+        boolean resolved_flag
+        decimal amount
+        decimal credit_limit
+        decimal loan_amount
+        decimal account_balance
+    }
+```
+
+The original [star-schema diagram](data%20modelling/Star%20schema/customer360_activity_extract.png) and [modelled activity extract](data%20modelling/activity_extract_data_modelling.csv) are also available in the repository. Table definitions are in [`scripts/Script-16.sql.sql`](scripts/Script-16.sql.sql).
 
 ## Requirements
 
-- Python 3.10 or newer
-- PostgreSQL 15 or newer
-- PostgreSQL client tools (`psql`) on `PATH`
+- Python 3.10+
+- PostgreSQL 15+
+- PostgreSQL client tools (`psql`) on `PATH` for the standalone pipeline
 - Docker and Docker Compose for the containerized setup
 
-## Run Locally
+Install Docker Desktop or another Docker Compose distribution if you plan to use the containerized setup.
 
-Create an environment and install the Python dependencies:
+## Run locally
+
+### 1. Install Python dependencies
+
+From the repository root:
 
 ```bash
 python3 -m venv .venv
 source .venv/bin/activate
+python -m pip install --upgrade pip
 pip install -r requirements.txt
 ```
 
-Start PostgreSQL and create a database user with permission to create databases and schemas. Set the connection variables before running the pipeline:
+### 2. Start PostgreSQL and configure the connection
+
+Start a local PostgreSQL 15+ server. The pipeline defaults to `localhost:5432`, database `customer360_db`, user `postgres`, and password `4462`. Set environment variables to match your local PostgreSQL configuration:
 
 ```bash
 export DB_HOST=localhost
@@ -47,89 +127,88 @@ export DB_USER=postgres
 export DB_PASSWORD='<your-local-postgres-password>'
 ```
 
-Run the pipeline from the repository root:
+The database user must be able to connect to the `postgres` database and create the project database if it does not exist, as well as create schemas and tables within it.
+
+### 3. Run the ETL
+
+The loader checks for `activity_extract.csv` in the repository root first, then in `data/raw/`. Run:
 
 ```bash
 python scripts/customer360.py
 ```
 
-The loader looks for `activity_extract.csv` in the project root first, then `data/raw/activity_extract.csv`. It applies [`scripts/Script-16.sql.sql`](scripts/Script-16.sql.sql), which creates the `stg` and `dwh` schemas and their tables.
+The script creates the database if needed, applies the SQL in [`scripts/Script-16.sql.sql`](scripts/Script-16.sql.sql), loads and cleans the source data, populates the warehouse, and reports table counts.
 
-## Run with Docker Compose
+## Run with Docker Compose and Airflow
 
-From the repository root, start the development stack:
+The development Compose stack is defined in [`plugins/docker-compose.yaml`](plugins/docker-compose.yaml). From the repository root, start it with:
 
 ```bash
 docker compose -f plugins/docker-compose.yaml up --build
 ```
 
-The Airflow container installs `requirements.txt` at startup, migrates its metadata database, and starts Airflow. Open the UI at [http://localhost:8081](http://localhost:8081). The Compose file creates a local development admin account (`admin` / `admin`). PostgreSQL is published on host port `5433`; the containers connect to it on port `5432`. The DAG `customer360_etl_pipeline` is available in the UI and runs daily at 08:00, or can be triggered manually.
+When the services are ready:
 
-Stop the services with:
+1. Open the Airflow UI at [http://localhost:8081](http://localhost:8081).
+2. Sign in with the local development account `admin` / `admin`.
+3. Find and trigger the `customer360_etl_pipeline` DAG. The DAG is configured to run daily at 08:00 (Airflow's configured timezone).
+4. Follow the task logs in Airflow to check each stage.
+
+The Compose stack publishes PostgreSQL on host port `5433` and Airflow on port `8081`. The containers communicate with PostgreSQL on port `5432`. Stop the services with:
 
 ```bash
 docker compose -f plugins/docker-compose.yaml down
 ```
 
-To remove the database volume as well (this deletes the local database data), use `docker compose -f plugins/docker-compose.yaml down -v`.
+To also delete the local PostgreSQL volume and its data:
 
-## Analytics and Data Model
+```bash
+docker compose -f plugins/docker-compose.yaml down -v
+```
 
-The SQL analysis is grouped under [`business_analytics/`](business_analytics/):
+> **Development configuration only:** the Compose file contains hard-coded demo credentials and exposes local service ports. Do not expose this stack to an untrusted network or use these settings in production. Replace the credentials and configure secrets management before adapting it for a shared environment.
+
+## Airflow task flow
+
+The DAG in [`dags/customer360_dag.py`](dags/customer360_dag.py) runs these tasks in order:
+
+1. `run_sql_script` — create the staging and warehouse schemas and tables.
+2. `load_csv_to_staging` — load the activity extract into the Bronze staging table.
+3. `clean_staging` — clean and deduplicate rows, then write a temporary Parquet file.
+4. `load_to_dwh` — populate Silver tables and load the Gold dimensions and fact.
+
+The DAG is scheduled daily at 08:00 with catchup disabled and one retry per task.
+
+## Analytics
+
+SQL analyses in [`business_analytics/`](business_analytics/) cover:
 
 - Customer distribution, age, signup trends, and data quality
-- Product distribution, balances, cross-sell, and credit utilization
+- Product holdings, balances, cross-sell opportunities, and credit utilization
 - Transaction value, channel comparisons, active customers, and top customers
 - CRM interaction volume, channel usage, and resolution rates
-- Value tiers, lifecycle, and CRM-to-transaction analysis
-- Retention and transaction anomaly analysis
+- Customer value tiers, lifecycle, retention, and CRM-to-transaction analysis
+- Transaction anomaly exploration
 
-The [`data modelling/`](data%20modelling/) directory contains the modelled extract and a star-schema diagram.
-
-## Project Structure
+## Repository layout
 
 ```text
 .
-├── business_analytics/       SQL analyses grouped by business domain
-│   ├── 1. Customer Base/
-│   ├── 2. Products/
-│   ├── 3. Transactions/
-│   ├── 4. CRM/
-│   ├── 5. Combined or Segmentation/
-│   └── 6. Stretch Section/
-├── dags/                     Airflow pipeline definition
-├── data/
-│   └── raw/                  Source activity extract
+├── business_analytics/       SQL analyses by business domain
+├── dags/                     Airflow DAG
+├── data/raw/                 Source activity extract
 ├── data modelling/           Modelled extract and star-schema diagram
-├── docs/                     Project documentation PDF
-├── plugins/                  Local PostgreSQL and Airflow Compose stack
+├── docs/                     Project report
+├── plugins/                  Local Airflow and PostgreSQL Compose stack
 ├── scripts/                  Python ETL and warehouse DDL
-├── airflow-docker/            Additional Airflow configuration
-├── config/                   Airflow configuration
-├── requirements.txt           Python dependencies
+├── requirements.txt          Python dependencies
 └── README.md                 Project guide
 ```
 
-Key files: [`scripts/customer360.py`](scripts/customer360.py) runs the ETL; [`scripts/Script-16.sql.sql`](scripts/Script-16.sql.sql) defines staging and warehouse tables; [`dags/customer360_dag.py`](dags/customer360_dag.py) orchestrates scheduled runs; and [`plugins/docker-compose.yaml`](plugins/docker-compose.yaml) starts the local services.
+## Data privacy
 
-## Configuration and Data Safety
-
-The loader reads `DB_HOST`, `DB_PORT`, `DB_NAME`, `DB_USER`, and `DB_PASSWORD`. It has local-development defaults; set these variables explicitly outside a disposable local environment. The included Compose credentials and Airflow account are for local development only and must not be used on an exposed or production deployment.
-
-The CSV extracts contain personal-data-shaped fields, including names, contact details, and dates of birth. Keep this repository private unless the data has been verified as synthetic or has been appropriately anonymized and approved for publication. Do not add real customer data, production credentials, or generated Airflow logs to a public repository.
-
-## Validation
-
-The repository does not currently include an automated test suite. Running `python scripts/customer360.py` performs the pipeline and prints warehouse row counts; you can also inspect the resulting dimensions and fact table directly in PostgreSQL.
+The source extract contains personal-data-shaped columns, including names, contact details, and dates of birth, and the CSV is tracked in this repository. Before distributing the project publicly or using real data, verify that the extract is synthetic or appropriately anonymized and that you are authorized to share it. Never add production credentials or real customer data to source control.
 
 ## License
 
-This project is licensed under the [MIT License](LICENSE). See the license file for terms and conditions.
-
-## Author
-
-**Muimeleli Nesane**
-
-Phone: [+27 605542359](tel:+27605542359)
-
-Email: [muimelelinesane557@gmail.com](mailto:muimelelinesane557@gmail.com)
+This project is distributed under the [MIT License](LICENSE).
