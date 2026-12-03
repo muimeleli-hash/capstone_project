@@ -2,6 +2,14 @@
 
 An end-to-end data engineering project that turns customer activity extracts into a cleaned, analysis-ready PostgreSQL warehouse. The pipeline is built with Python, PostgreSQL, and Apache Airflow, with SQL analyses organized around customer, product, transaction, and CRM questions.
 
+![Python](https://img.shields.io/badge/Python-ETL%20%26%20Airflow%20DAG-3776AB?logo=python&logoColor=white)
+![SQL](https://img.shields.io/badge/SQL-PostgreSQL%20queries-4169E1?logo=postgresql&logoColor=white)
+![YAML](https://img.shields.io/badge/YAML-Configuration-CB171E?logo=yaml&logoColor=white)
+![Bash](https://img.shields.io/badge/Bash-Run%20commands-4EAA25?logo=gnubash&logoColor=white)
+![Markdown](https://img.shields.io/badge/Markdown-Documentation-000000?logo=markdown&logoColor=white)
+![Apache Airflow](https://img.shields.io/badge/Apache%20Airflow-Orchestration-017CEE?logo=apacheairflow&logoColor=white)
+![Docker](https://img.shields.io/badge/Docker-Local%20environment-2496ED?logo=docker&logoColor=white)
+
 ## Project at a glance
 
 - **Ingestion:** Load a CSV activity extract into a raw PostgreSQL staging table.
@@ -20,6 +28,40 @@ The pipeline uses Bronze, Silver, and Gold layers:
 2. **Silver (`stg.stg_dim_*`, `stg.stg_fact_activity`)** — values are cleaned and typed, and the staging dimensions and fact are rebuilt from the current extract.
 3. **Gold (`dwh.dim_*`, `dwh.fct_activity`)** — dimension tables and the activity fact are loaded for analysis. The fact load includes records with a valid event date.
 4. **Validation** — the standalone ETL reports row counts for staging and warehouse tables.
+
+### End-to-end pipeline
+
+The pipeline can be started manually from the command line or triggered/scheduled by Airflow. Each arrow represents the order of execution:
+
+```mermaid
+flowchart LR
+    CSV["activity_extract.csv<br/>project root or data/raw/"]
+    CLI["Standalone run<br/>python scripts/customer360.py"]
+    AIRFLOW["Airflow trigger<br/>manual or scheduled at 08:00"]
+    DAG["customer360_etl_pipeline"]
+    SCHEMA["1. Create schemas<br/>and tables"]
+    BRONZE["2. Bronze<br/>Load CSV to raw staging"]
+    CLEAN["3. Clean and deduplicate<br/>Normalize values; write Parquet"]
+    SILVER["4. Silver<br/>Rebuild typed staging dimensions and fact"]
+    GOLD["5. Gold<br/>Load warehouse dimensions and fact"]
+    CHECK["Standalone validation<br/>Report table row counts"]
+    ANALYTICS["Business analytics<br/>SQL queries and segmentation"]
+
+    CSV --> BRONZE
+    CLI --> SCHEMA
+    AIRFLOW --> DAG --> SCHEMA
+    SCHEMA --> BRONZE --> CLEAN --> SILVER --> GOLD
+    GOLD --> CHECK
+    GOLD --> ANALYTICS
+
+    subgraph POSTGRES["PostgreSQL"]
+        BRONZE
+        SILVER
+        GOLD
+    end
+```
+
+In Airflow, the first four processing stages map to the tasks `run_sql_script`, `load_csv_to_staging`, `clean_staging`, and `load_to_dwh`. The standalone script additionally runs pipeline validation and prints row counts. The Airflow UI provides task states and per-task logs; see [Run with Docker Compose and Airflow](#run-with-docker-compose-and-airflow).
 
 The warehouse is a star schema. Each fact row represents a cleaned, non-duplicate source activity with an event date. The fact links to six dimensions; account records also relate to customers through `client_number`.
 
@@ -92,6 +134,19 @@ erDiagram
 ```
 
 The original [star-schema diagram](data%20modelling/Star%20schema/customer360_activity_extract.png) and [modelled activity extract](data%20modelling/activity_extract_data_modelling.csv) are also available in the repository. Table definitions are in [`scripts/Script-16.sql.sql`](scripts/Script-16.sql.sql).
+
+## Languages and tools
+
+| Logo | Language or tool | How it is used |
+|---|---|---|
+| ![Python](https://img.shields.io/badge/Python-3776AB?logo=python&logoColor=white) | **Python 3.10+** | ETL logic, data cleaning, database loading, and the Airflow DAG (`scripts/customer360.py`, `dags/customer360_dag.py`). |
+| ![SQL](https://img.shields.io/badge/SQL-4169E1?logo=postgresql&logoColor=white) | **SQL (PostgreSQL)** | Schema/table definitions, warehouse operations, and business analytics (`scripts/Script-16.sql.sql`, `business_analytics/`). |
+| ![YAML](https://img.shields.io/badge/YAML-CB171E?logo=yaml&logoColor=white) | **YAML** | Docker Compose service configuration (`plugins/docker-compose.yaml`, `airflow-docker/docker-compose.yaml`). |
+| ![Bash](https://img.shields.io/badge/Bash-4EAA25?logo=gnubash&logoColor=white) | **Bash** | Shell commands for environment setup and pipeline execution. |
+| ![Markdown](https://img.shields.io/badge/Markdown-000000?logo=markdown&logoColor=white) | **Markdown** | Project and setup documentation (`README.md`). |
+| ![PostgreSQL](https://img.shields.io/badge/PostgreSQL-4169E1?logo=postgresql&logoColor=white) | **PostgreSQL 15** | Relational database for Bronze/Silver staging and the Gold warehouse. |
+| ![Apache Airflow](https://img.shields.io/badge/Airflow-017CEE?logo=apacheairflow&logoColor=white) | **Apache Airflow 2.9.0** | Scheduling and monitoring the ETL DAG in the local Compose setup. |
+| ![Docker](https://img.shields.io/badge/Docker-2496ED?logo=docker&logoColor=white) | **Docker Compose** | Running the local Airflow and PostgreSQL services. |
 
 ## Requirements
 
